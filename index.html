@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Flappy Pooja 😂</title>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; touch-action: none; }
+
+  body {
+    background: #0a0010;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    min-height: 100vh;
+    font-family: 'Nunito', sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* starfield bg */
+  body::before {
+    content: '';
+    position: fixed; inset: 0; z-index: 0;
+    background:
+      radial-gradient(ellipse at 20% 30%, rgba(255,60,130,0.12) 0%, transparent 55%),
+      radial-gradient(ellipse at 80% 70%, rgba(100,60,255,0.10) 0%, transparent 50%);
+    pointer-events: none;
+  }
+
+  #gameWrap {
+    position: relative; z-index: 1;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+
+  #topHud {
+    display: flex; justify-content: space-between; align-items: center;
+    width: 100%; max-width: 420px;
+    padding: 0 4px;
+  }
+  .hud-pill {
+    background: rgba(255,255,255,0.07);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 50px; padding: 6px 14px;
+    font-family: 'Press Start 2P', monospace;
+    font-size: 0.58rem; color: #fff;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .hud-dot { width: 6px; height: 6px; border-radius: 50%; background: #ff3d82; animation: blink 1.2s infinite; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
+
+  canvas {
+    display: block;
+    border-radius: 20px;
+    border: 2px solid rgba(255,255,255,0.1);
+    box-shadow:
+      0 0 0 1px rgba(255,255,255,0.05),
+      0 30px 80px rgba(0,0,0,0.6),
+      0 0 60px rgba(255,60,130,0.1);
+    cursor: pointer;
+    max-width: 100vw;
+  }
+
+  #bottomHud {
+    font-size: 0.68rem; color: rgba(255,255,255,0.25);
+    font-family: 'Press Start 2P', monospace;
+    text-align: center; line-height: 2;
+  }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div id="topHud">
+    <div class="hud-pill"><span class="hud-dot"></span><span id="scoreHud">0</span></div>
+    <div class="hud-pill">👑 BEST: <span id="bestHud">0</span></div>
+  </div>
+  <canvas id="c"></canvas>
+  <div id="bottomHud">TAP / CLICK / SPACE TO FLAP</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// ── RESPONSIVE SIZE ──
+function setSize() {
+  const vw = Math.min(window.innerWidth, 420);
+  const vh = window.innerHeight - 100;
+  canvas.width  = Math.min(vw - 16, 420);
+  canvas.height = Math.min(vh, 640);
+}
+setSize();
+window.addEventListener('resize', () => { setSize(); });
+
+const W = () => canvas.width;
+const H = () => canvas.height;
+
+// ── AUDIO ──
+let AC;
+function getAC() {
+  if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+  return AC;
+}
+function beep(freq, type, dur, vol=0.2, delay=0) {
+  try {
+    const ac = getAC();
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.connect(g); g.connect(ac.destination);
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, ac.currentTime + delay);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + delay + dur);
+    o.start(ac.currentTime + delay); o.stop(ac.currentTime + delay + dur);
+  } catch(e) {}
+}
+function playFlap()  { beep(420,'sine',0.08,0.15); beep(600,'sine',0.06,0.1,0.04); }
+function playScore() { beep(880,'sine',0.1,0.2); beep(1100,'sine',0.08,0.15,0.1); }
+function playDeath() {
+  beep(300,'sawtooth',0.1,0.3);
+  beep(200,'sawtooth',0.15,0.3,0.1);
+  beep(100,'sawtooth',0.2,0.3,0.25);
+}
+
+// ── CONSTANTS ──
+const GRAVITY    = 0.38;
+const FLAP_VEL   = -7.5;
+const PIPE_W     = 58;
+const PIPE_GAP   = () => Math.min(H() * 0.30, 190);
+const PIPE_SPEED = () => 2.4 + score * 0.04;
+const BIRD_R     = 22;
+const GROUND_H   = 48;
+
+// ── OBSTACLES ──
+const OBSTACLES = [
+  { top:'PANCHAYAT',   bot:'ZONE 🗣️',  col:'#7c3aed', col2:'#a855f7', emoji:'🗣️' },
+  { top:'GOSSIP',      bot:'TRAP 🤭',   col:'#db2777', col2:'#f472b6', emoji:'🤭' },
+  { top:'37 TEXTS',    bot:'INCOMING📱',col:'#0891b2', col2:'#22d3ee', emoji:'📱' },
+  { top:'GUNDI',       bot:'MODE 😤',   col:'#b45309', col2:'#fbbf24', emoji:'😤' },
+  { top:'INNOCENT',    bot:'FACE 😇',   col:'#059669', col2:'#34d399', emoji:'😇' },
+  { top:'DRAMA',       bot:'ZONE 🎭',   col:'#be123c', col2:'#fb7185', emoji:'🎭' },
+];
+
+// ── DEATH MESSAGES ──
+const DEATH_MSGS = [
+  { min:0,  max:0,  head:"0 POINTS?? 😂",   sub:"Even the gossip network is embarrassed for you." },
+  { min:1,  max:3,  head:"REALLY?? 😩",      sub:"Pooja's panchayats last longer than this run." },
+  { min:4,  max:7,  head:"TRY HARDER 😤",    sub:"You survived 4 gossips and still flopped. Skill issue." },
+  { min:8,  max:14, head:"NOT BAD 🤭",       sub:"Almost as long as one of her texts. Almost." },
+  { min:15, max:24, head:"DECENT RUN 👀",    sub:"She'd still roast you but at least it's respectable." },
+  { min:25, max:39, head:"IMPRESSIVE! 🔥",   sub:"Pooja has acknowledged your existence. Rare honour." },
+  { min:40, max:59, head:"KING/QUEEN 👑",    sub:"Even the 37-text storm couldn't stop you. Legendary." },
+  { min:60, max:999,head:"POOJA APPROVES 😇",sub:"She is suspiciously proud. Check for hidden agenda." },
+];
+
+function getDeathMsg(s) {
+  return DEATH_MSGS.find(m => s >= m.min && s <= m.max) || DEATH_MSGS[0];
+}
+
+// ── GAME STATE ──
+let state = 'START'; // START | PLAY | DEAD
+let score = 0, best = 0, frame = 0;
+
+// Bird
+let bird = { x:0, y:0, vy:0, rot:0, flap:0 };
+
+// Pipes
+let pipes = [];
+let pipeTimer = 0;
+const PIPE_INTERVAL = () => Math.max(90 - score * 1.2, 58);
+
+// Particles
+let particles = [];
+
+// Clouds (background)
+let clouds = Array.from({length:5}, (_,i) => ({
+  x: Math.random() * 800, y: 30 + Math.random() * 120,
+  w: 60 + Math.random() * 80, speed: 0.3 + Math.random() * 0.3, alpha: 0.06 + Math.random() * 0.06
+}));
+
+// Stars
+let stars = Array.from({length:60}, () => ({
+  x: Math.random(), y: Math.random(),
+  r: 0.5 + Math.random() * 1.5, a: 0.2 + Math.random() * 0.6,
+  flicker: Math.random() * Math.PI * 2
+}));
+
+function reset() {
+  bird = { x: W() * 0.25, y: H() * 0.45, vy: 0, rot: 0, flap: 0 };
+  pipes = []; pipeTimer = 0; particles = [];
+  score = 0; frame = 0;
+  document.getElementById('scoreHud').textContent = 0;
+}
+
+function flap() {
+  if (state === 'START') { state = 'PLAY'; reset(); }
+  if (state === 'DEAD')  { state = 'START'; return; }
+  bird.vy = FLAP_VEL;
+  bird.flap = 8;
+  playFlap();
+  // flap particles
+  for (let i = 0; i < 5; i++) {
+    particles.push({
+      x: bird.x - 10, y: bird.y + 8,
+      vx: -1 - Math.random() * 2, vy: (Math.random() - 0.5) * 2,
+      life: 1, decay: 0.06, r: 3 + Math.random() * 3,
+      col: `hsl(${300 + Math.random()*60},80%,70%)`, type:'circle'
+    });
+  }
+}
+
+// ── INPUT ──
+document.addEventListener('keydown',  e => { if (e.code === 'Space') { e.preventDefault(); flap(); } });
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); flap(); });
+
+// ── PIPE SPAWN ──
+function spawnPipe() {
+  const gap  = PIPE_GAP();
+  const minY = GROUND_H + 60;
+  const maxY = H() - GROUND_H - gap - 60;
+  const topH = minY + Math.random() * (maxY - minY);
+  const obs   = OBSTACLES[Math.floor(Math.random() * OBSTACLES.length)];
+  pipes.push({ x: W() + 10, topH, gap, scored: false, obs });
+}
+
+// ── PARTICLE ──
+function spawnExplosion(x, y) {
+  const emojis = ['😂','💥','😤','🤭','👑','💫','🔥','😭'];
+  for (let i = 0; i < 18; i++) {
+    const angle = (Math.PI * 2 / 18) * i;
+    const speed = 2 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 2,
+      life: 1, decay: 0.025 + Math.random() * 0.025,
+      r: 3 + Math.random() * 4,
+      col: `hsl(${Math.random()*360},90%,65%)`,
+      type: Math.random() < 0.4 ? 'emoji' : 'circle',
+      emoji: emojis[Math.floor(Math.random() * emojis.length)]
+    });
+  }
+}
+
+// ── COLLISION ──
+function checkCollision() {
+  const bx = bird.x, by = bird.y, br = BIRD_R - 5;
+  // ground / ceiling
+  if (by + br >= H() - GROUND_H || by - br <= 0) return true;
+  for (const p of pipes) {
+    const px = p.x, pw = PIPE_W;
+    if (bx + br > px && bx - br < px + pw) {
+      if (by - br < p.topH || by + br > p.topH + p.gap) return true;
+    }
+  }
+  return false;
+}
+
+// ── DRAW HELPERS ──
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawBg() {
+  // Sky gradient
+  const grd = ctx.createLinearGradient(0, 0, 0, H());
+  grd.addColorStop(0,   '#0a0018');
+  grd.addColorStop(0.6, '#0d0025');
+  grd.addColorStop(1,   '#1a0035');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, W(), H());
+
+  // Stars
+  stars.forEach(s => {
+    s.flicker += 0.04;
+    ctx.save();
+    ctx.globalAlpha = s.a * (0.7 + 0.3 * Math.sin(s.flicker));
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(s.x * W(), s.y * H() * 0.75, s.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Clouds
+  clouds.forEach(c => {
+    c.x -= c.speed * (state === 'PLAY' ? 1.5 : 0.5);
+    if (c.x + c.w < 0) c.x = W() + 20;
+    ctx.save();
+    ctx.globalAlpha = c.alpha;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, c.w, c.w * 0.4, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawGround() {
+  // Ground bar
+  const grd = ctx.createLinearGradient(0, H() - GROUND_H, 0, H());
+  grd.addColorStop(0, '#2d0050');
+  grd.addColorStop(1, '#1a0035');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, H() - GROUND_H, W(), GROUND_H);
+
+  // Top edge glow
+  ctx.strokeStyle = 'rgba(255,60,180,0.4)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, H() - GROUND_H);
+  ctx.lineTo(W(), H() - GROUND_H);
+  ctx.stroke();
+
+  // Scrolling floor pattern
+  ctx.save();
+  ctx.globalAlpha = 0.15;
+  ctx.strokeStyle = '#ff3d82';
+  ctx.lineWidth = 1;
+  const offset = (frame * PIPE_SPEED() * 0.5) % 40;
+  for (let x = -offset; x < W(); x += 40) {
+    ctx.beginPath();
+    ctx.moveTo(x, H() - GROUND_H + 8);
+    ctx.lineTo(x + 20, H());
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Ground text
+  ctx.save();
+  ctx.globalAlpha = 0.3;
+  ctx.fillStyle = '#ff3d82';
+  ctx.font = '7px "Press Start 2P"';
+  ctx.textAlign = 'center';
+  ctx.fillText('POOJA\'S DRAMA ZONE', W()/2, H() - 10);
+  ctx.restore();
+}
+
+function drawPipe(p) {
+  const pw = PIPE_W, r = 10;
+  const obs = p.obs;
+
+  // === TOP PIPE ===
+  const tg = ctx.createLinearGradient(p.x, 0, p.x + pw, 0);
+  tg.addColorStop(0, obs.col);
+  tg.addColorStop(1, obs.col2);
+
+  // Pipe body top
+  ctx.fillStyle = tg;
+  roundRect(p.x, 0, pw, p.topH - 14, r);
+  ctx.fill();
+
+  // Pipe cap top
+  ctx.fillStyle = obs.col2;
+  roundRect(p.x - 5, p.topH - 26, pw + 10, 26, r);
+  ctx.fill();
+
+  // Shine on top pipe
+  ctx.save();
+  ctx.globalAlpha = 0.25;
+  ctx.fillStyle = '#fff';
+  roundRect(p.x + 6, 0, 8, p.topH - 20, 4);
+  ctx.fill();
+  ctx.restore();
+
+  // Label on top pipe (rotated)
+  if (p.topH > 80) {
+    ctx.save();
+    ctx.translate(p.x + pw/2, p.topH/2 - 10);
+    ctx.rotate(-Math.PI/2);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = 'bold 9px "Nunito"';
+    ctx.textAlign = 'center';
+    ctx.fillText(obs.top, 0, 0);
+    ctx.restore();
+  }
+
+  // Emoji on cap top
+  ctx.font = '16px serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(obs.emoji, p.x + pw/2, p.topH - 5);
+
+  // === BOTTOM PIPE ===
+  const bStart = p.topH + p.gap;
+  const bHeight = H() - GROUND_H - bStart;
+
+  ctx.fillStyle = tg;
+  roundRect(p.x, bStart + 26, pw, bHeight - 26, r);
+  ctx.fill();
+
+  // Pipe cap bottom
+  ctx.fillStyle = obs.col2;
+  roundRect(p.x - 5, bStart, pw + 10, 26, r);
+  ctx.fill();
+
+  // Shine on bottom pipe
+  ctx.save();
+  ctx.globalAlpha = 0.25;
+  ctx.fillStyle = '#fff';
+  roundRect(p.x + 6, bStart + 30, 8, bHeight - 36, 4);
+  ctx.fill();
+  ctx.restore();
+
+  // Label on bottom pipe
+  if (bHeight > 80) {
+    ctx.save();
+    ctx.translate(p.x + pw/2, bStart + bHeight/2 + 10);
+    ctx.rotate(-Math.PI/2);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = 'bold 9px "Nunito"';
+    ctx.textAlign = 'center';
+    ctx.fillText(obs.bot, 0, 0);
+    ctx.restore();
+  }
+
+  // Emoji on cap bottom
+  ctx.font = '16px serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(obs.emoji, p.x + pw/2, bStart + 18);
+}
+
+function drawBird() {
+  const bx = bird.x, by = bird.y;
+
+  ctx.save();
+  ctx.translate(bx, by);
+
+  // Tilt based on velocity
+  const targetRot = Math.min(Math.max(bird.vy * 3, -30), 80) * Math.PI/180;
+  bird.rot += (targetRot - bird.rot) * 0.25;
+  ctx.rotate(bird.rot);
+
+  // Flap animation
+  const flapScale = bird.flap > 0 ? 1 + bird.flap * 0.03 : 1;
+  bird.flap = Math.max(0, bird.flap - 1);
+  ctx.scale(flapScale, flapScale);
+
+  // Glow
+  ctx.save();
+  ctx.shadowColor = '#ff3d82';
+  ctx.shadowBlur  = 18;
+  ctx.globalAlpha = 0.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, BIRD_R + 4, 0, Math.PI*2);
+  ctx.fillStyle = '#ff3d82';
+  ctx.fill();
+  ctx.restore();
+
+  // Body circle
+  const bodyGrd = ctx.createRadialGradient(-4, -6, 2, 0, 0, BIRD_R);
+  bodyGrd.addColorStop(0, '#ff8fbf');
+  bodyGrd.addColorStop(0.6, '#ff3d82');
+  bodyGrd.addColorStop(1, '#c2185b');
+  ctx.beginPath();
+  ctx.arc(0, 0, BIRD_R, 0, Math.PI*2);
+  ctx.fillStyle = bodyGrd;
+  ctx.fill();
+
+  // Nurse cap
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.ellipse(0, -BIRD_R + 6, 14, 7, 0, Math.PI, 0);
+  ctx.fill();
+  ctx.fillStyle = '#ff3d82';
+  ctx.fillRect(-3, -BIRD_R + 4, 6, 6);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-5, -BIRD_R + 7, 10, 2);
+  ctx.fillRect(-2, -BIRD_R + 4, 4, 8);
+
+  // Eyes
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.ellipse(6, -2, 6, 7, 0.2, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#1a0035';
+  ctx.beginPath(); ctx.arc(8, 0, 3.5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(9, -1, 1.2, 0, Math.PI*2); ctx.fill();
+
+  // Blush
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = '#ff6ba8';
+  ctx.beginPath(); ctx.ellipse(2, 6, 7, 4, 0, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // Wing
+  ctx.fillStyle = '#ff6ba8';
+  ctx.beginPath();
+  ctx.ellipse(-10, 4, 10, 6, -0.3, 0, Math.PI*2);
+  ctx.fill();
+
+  // Mouth (smile or worried based on velocity)
+  ctx.strokeStyle = '#c2185b';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (bird.vy < 2) {
+    ctx.arc(7, 5, 4, 0.1, Math.PI - 0.1); // smile
+  } else {
+    ctx.arc(7, 8, 4, Math.PI + 0.2, -0.2); // worried
+  }
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  particles = particles.filter(p => p.life > 0);
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.15;
+    p.life -= p.decay;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.life);
+    if (p.type === 'emoji') {
+      ctx.font = `${p.r * 3}px serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(p.emoji, p.x, p.y);
+    } else {
+      ctx.fillStyle = p.col;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+function drawScore() {
+  // Big score in center-top
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.min(W() * 0.13, 52)}px "Press Start 2P"`;
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillText(score, W()/2 + 2, 72);
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = '#ff3d82';
+  ctx.shadowBlur = 12;
+  ctx.fillText(score, W()/2, 70);
+  ctx.restore();
+}
+
+// ── SCREEN: START ──
+function drawStart() {
+  // Semi-transparent overlay
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,0,24,0.55)';
+  ctx.fillRect(0, 0, W(), H());
+  ctx.restore();
+
+  const cx = W()/2, cy = H()/2;
+
+  // Card
+  ctx.save();
+  ctx.globalAlpha = 0.92;
+  roundRect(cx - 160, cy - 200, 320, 380, 22);
+  const cg = ctx.createLinearGradient(cx-160, cy-200, cx+160, cy+180);
+  cg.addColorStop(0, '#1a002e');
+  cg.addColorStop(1, '#0a001a');
+  ctx.fillStyle = cg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,60,130,0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  // Crown emoji
+  ctx.font = '48px serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('👑', cx, cy - 145);
+
+  // Title
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.min(W() * 0.085, 32)}px "Press Start 2P"`;
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = '#ff3d82';
+  ctx.shadowBlur = 18;
+  ctx.fillText('FLAPPY', cx, cy - 90);
+  ctx.fillStyle = '#ff3d82';
+  ctx.fillText('POOJA', cx, cy - 55);
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = '13px "Nunito"';
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText('Certified Drama Queen Edition', cx, cy - 28);
+  ctx.restore();
+
+  // Divider
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,60,130,0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx - 110, cy - 10); ctx.lineTo(cx + 110, cy - 10); ctx.stroke();
+  ctx.restore();
+
+  // Instructions
+  const lines = [
+    ['💉', 'Dodge gossip traps'],
+    ['🗣️', 'Survive panchayats'],
+    ['😤', 'Avoid gundi zones'],
+    ['📱', 'No 37 texts allowed'],
+  ];
+  lines.forEach((l, i) => {
+    ctx.textAlign = 'left';
+    ctx.font = '13px "Nunito"';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText(l[0] + '  ' + l[1], cx - 105, cy + 22 + i * 24);
+  });
+
+  // Tap button
+  const pulse = 0.92 + 0.08 * Math.sin(frame * 0.08);
+  ctx.save();
+  ctx.scale(pulse, pulse);
+  const bx = cx / pulse, bw = 220, bh = 46;
+  roundRect(bx - bw/2, (cy + 135) / pulse, bw, bh, 23);
+  const btg = ctx.createLinearGradient(bx - bw/2, 0, bx + bw/2, 0);
+  btg.addColorStop(0, '#ff3d82');
+  btg.addColorStop(1, '#7c3aed');
+  ctx.fillStyle = btg;
+  ctx.shadowColor = '#ff3d82';
+  ctx.shadowBlur = 20;
+  ctx.fill();
+  ctx.font = 'bold 12px "Press Start 2P"';
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.shadowBlur = 0;
+  ctx.fillText('TAP TO START', bx, (cy + 165) / pulse);
+  ctx.restore();
+
+  if (best > 0) {
+    ctx.textAlign = 'center';
+    ctx.font = '11px "Press Start 2P"';
+    ctx.fillStyle = 'rgba(255,214,10,0.6)';
+    ctx.fillText('BEST: ' + best, cx, cy + 198);
+  }
+}
+
+// ── SCREEN: DEAD ──
+let deadTimer = 0;
+function drawDead() {
+  deadTimer++;
+  const alpha = Math.min(deadTimer / 30, 0.85);
+
+  ctx.save();
+  ctx.fillStyle = `rgba(10,0,24,${alpha})`;
+  ctx.fillRect(0, 0, W(), H());
+  ctx.restore();
+
+  if (deadTimer < 20) return;
+
+  const cx = W()/2, cy = H()/2;
+  const msg = getDeathMsg(score);
+
+  // Card
+  ctx.save();
+  ctx.globalAlpha = Math.min((deadTimer - 20) / 20, 0.95);
+  roundRect(cx - 165, cy - 210, 330, 400, 22);
+  const cg = ctx.createLinearGradient(cx-165, cy-210, cx+165, cy+190);
+  cg.addColorStop(0, '#1a002e');
+  cg.addColorStop(1, '#200010');
+  ctx.fillStyle = cg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,60,130,0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  const t = Math.min((deadTimer - 20) / 20, 1);
+
+  // Dead emoji
+  ctx.font = '44px serif';
+  ctx.textAlign = 'center';
+  ctx.globalAlpha = t;
+  ctx.fillText('💀', cx, cy - 155);
+
+  // GAME OVER
+  ctx.save();
+  ctx.globalAlpha = t;
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.min(W() * 0.075, 26)}px "Press Start 2P"`;
+  ctx.fillStyle = '#ff3d82';
+  ctx.shadowColor = '#ff3d82';
+  ctx.shadowBlur = 16;
+  ctx.fillText('GAME OVER', cx, cy - 105);
+  ctx.restore();
+
+  // Score
+  ctx.save();
+  ctx.globalAlpha = t;
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.min(W() * 0.13, 50)}px "Press Start 2P"`;
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = '#fff';
+  ctx.shadowBlur = 10;
+  ctx.fillText(score, cx, cy - 50);
+  ctx.restore();
+
+  if (score === best && best > 0) {
+    ctx.save();
+    ctx.globalAlpha = t;
+    ctx.textAlign = 'center';
+    ctx.font = '11px "Press Start 2P"';
+    ctx.fillStyle = '#ffd60a';
+    ctx.shadowColor = '#ffd60a';
+    ctx.shadowBlur = 10;
+    ctx.fillText('★ NEW BEST! ★', cx, cy - 22);
+    ctx.restore();
+  }
+
+  // Divider
+  ctx.save();
+  ctx.globalAlpha = t * 0.3;
+  ctx.strokeStyle = '#ff3d82';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx-120, cy-5); ctx.lineTo(cx+120, cy-5); ctx.stroke();
+  ctx.restore();
+
+  // Roast message
+  ctx.save();
+  ctx.globalAlpha = t;
+  ctx.textAlign = 'center';
+  ctx.font = `bold 14px "Press Start 2P"`;
+  ctx.fillStyle = '#ffd60a';
+  ctx.fillText(msg.head, cx, cy + 25);
+
+  // word-wrap sub
+  ctx.font = '11px "Nunito"';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  const words = msg.sub.split(' ');
+  let line = '', lines = [], maxW = 280;
+  words.forEach(w => {
+    const test = line + w + ' ';
+    if (ctx.measureText(test).width > maxW && line !== '') {
+      lines.push(line.trim()); line = w + ' ';
+    } else line = test;
+  });
+  lines.push(line.trim());
+  lines.forEach((l, i) => ctx.fillText(l, cx, cy + 50 + i * 18));
+  ctx.restore();
+
+  // Retry button
+  if (deadTimer > 40) {
+    const btPulse = 0.93 + 0.07 * Math.sin(frame * 0.1);
+    ctx.save();
+    ctx.globalAlpha = t;
+    ctx.scale(btPulse, btPulse);
+    const bx = cx / btPulse, bw = 230, bh = 46;
+    const by2 = (cy + 128) / btPulse;
+    roundRect(bx - bw/2, by2, bw, bh, 23);
+    const btg = ctx.createLinearGradient(bx - bw/2, 0, bx + bw/2, 0);
+    btg.addColorStop(0, '#ff3d82'); btg.addColorStop(1, '#7c3aed');
+    ctx.fillStyle = btg;
+    ctx.shadowColor = '#ff3d82'; ctx.shadowBlur = 16;
+    ctx.fill();
+    ctx.font = 'bold 11px "Press Start 2P"';
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.shadowBlur = 0;
+    ctx.fillText('↩ TRY AGAIN', bx, by2 + 29);
+    ctx.restore();
+  }
+}
+
+// ── MAIN LOOP ──
+function loop() {
+  requestAnimationFrame(loop);
+  frame++;
+  ctx.clearRect(0, 0, W(), H());
+
+  drawBg();
+  drawGround();
+
+  if (state === 'PLAY') {
+    // Update bird
+    bird.vy += GRAVITY;
+    bird.vy  = Math.min(bird.vy, 12);
+    bird.y  += bird.vy;
+
+    // Pipes
+    pipeTimer++;
+    if (pipeTimer >= PIPE_INTERVAL()) { spawnPipe(); pipeTimer = 0; }
+    pipes.forEach(p => { p.x -= PIPE_SPEED(); });
+    pipes = pipes.filter(p => p.x + PIPE_W > -20);
+
+    // Score
+    pipes.forEach(p => {
+      if (!p.scored && p.x + PIPE_W < bird.x) {
+        p.scored = true; score++;
+        if (score > best) best = score;
+        document.getElementById('scoreHud').textContent = score;
+        document.getElementById('bestHud').textContent  = best;
+        playScore();
+        // Score particle
+        particles.push({
+          x: W()/2, y: 60,
+          vx: 0, vy: -1,
+          life: 1, decay: 0.02, r: 8,
+          col: '#ffd60a', type: 'circle'
+        });
+      }
+    });
+
+    // Collision
+    if (checkCollision()) {
+      state = 'DEAD'; deadTimer = 0;
+      playDeath();
+      spawnExplosion(bird.x, bird.y);
+    }
+
+    // Draw pipes
+    pipes.forEach(drawPipe);
+    drawBird();
+    drawParticles();
+    drawScore();
+
+  } else if (state === 'START') {
+    // Idle bird bob
+    bird.y = H() * 0.42 + Math.sin(frame * 0.05) * 10;
+    drawBird();
+    drawStart();
+
+  } else if (state === 'DEAD') {
+    pipes.forEach(drawPipe);
+    drawParticles();
+    drawDead();
+  }
+}
+
+// ── INIT ──
+reset();
+bird.x = W() * 0.25;
+bird.y = H() * 0.42;
+loop();
+</script>
+</body>
+</html>
